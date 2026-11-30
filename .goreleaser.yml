@@ -12,6 +12,9 @@ builds:
   goarm:
   - 6
   - 7
+  ignore:
+    - goos: windows
+      goarch: arm
 archives:
 - replacements:
     darwin: Darwin
