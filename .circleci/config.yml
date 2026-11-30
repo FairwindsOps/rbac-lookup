@@ -7,7 +7,7 @@ orbs:
 executors:
   golang-exec:
     docker:
-      - image: cimg/go:1.20
+      - image: cimg/go:1.26
 
 references:
   e2e_configuration: &e2e_configuration
@@ -23,6 +23,16 @@ references:
         only: /.*/
       tags:
         ignore: /.*/
+  install_go_126: &install_go_126
+    run:
+      name: install Go 1.26
+      command: |
+        apk add --no-cache curl
+        curl -fsSL -o /tmp/go.tgz https://go.dev/dl/go1.26.11.linux-amd64.tar.gz
+        echo "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec  /tmp/go.tgz" | sha256sum -c
+        rm -rf /usr/local/go
+        tar -C /usr/local -xzf /tmp/go.tgz
+        go version
   install_vault_alpine: &install_vault_alpine
     run:
       name: install hashicorp vault
@@ -37,7 +47,7 @@ jobs:
   test:
     working_directory: /home/circleci/go/src/github.com/fairwindsops/rbac-lookup
     docker:
-      - image: cimg/go:1.20
+      - image: cimg/go:1.26
         environment:
           GO111MODULE: "on"
     steps:
@@ -52,6 +62,7 @@ jobs:
     steps:
       - checkout
       - setup_remote_docker
+      - *install_go_126
       - run: goreleaser --snapshot --skip-sign
       - store_artifacts:
           path: dist
@@ -69,6 +80,7 @@ jobs:
           vault_path: repo/global/env
       - rok8s/get_vault_env:
           vault_path: repo/rbac-lookup/env
+      - *install_go_126
       - run: go mod download && go mod verify
       - run: goreleaser
 workflows:
