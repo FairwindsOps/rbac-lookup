@@ -1,21 +1,35 @@
+## DO NOT EDIT - Managed by Terraform
 version: 2.1
 
 orbs:
-  rok8s: fairwinds/rok8s-scripts@12
-  oss-docs: fairwinds/oss-docs@0
-
-executors:
-  golang-exec:
-    docker:
-      - image: cimg/go:1.20
+  rok8s: fairwinds/rok8s-scripts@17.1.1
 
 references:
+  install_vault_machine: &install_vault_machine
+    run:
+      name: install hashicorp vault
+      command: |
+        sudo apt-get update -y && sudo apt-get install -y curl unzip
+        cd /tmp
+        curl -LO https://releases.hashicorp.com/vault/2.2.2/vault_2.2.2_linux_amd64.zip
+        echo '5700edf139113609962fe371af7d2a53de8ecb720d545dc39b43de204515d3c4  vault_2.2.2_linux_amd64.zip' | sha256sum -c
+        unzip -o vault_2.2.2_linux_amd64.zip
+        sudo mv vault /usr/bin/vault
+  setup_qemu_binfmt: &setup_qemu_binfmt
+    run:
+      name: Setup QEMU for multi-arch Docker builds
+      command: |
+        sudo apt-get update -y
+        sudo apt-get install -y qemu-user-static binfmt-support
+        docker buildx create --use || true
+        docker buildx inspect --bootstrap
   e2e_configuration: &e2e_configuration
-    command_runner_image: quay.io/reactiveops/ci-images:v12-buster
     executor: golang-exec
     pre_script: e2e/pre.sh
-    store-test-results: /tmp/test-results/
     script: e2e/test.sh
+    command_runner_image: quay.io/reactiveops/ci-images:v17.1-cimg-24.04
+    enable_docker_layer_caching: true
+    store-test-results: /tmp/test-results
     requires:
       - test
     filters:
@@ -23,62 +37,126 @@ references:
         only: /.*/
       tags:
         ignore: /.*/
-  install_vault_alpine: &install_vault_alpine
-    run:
-      name: install hashicorp vault
-      command: |
-        apk --update add curl yq
-        cd /tmp
-        curl -LO https://releases.hashicorp.com/vault/1.13.2/vault_1.13.2_linux_amd64.zip
-        sha256sum vault_1.13.2_linux_amd64.zip | grep f7930279de8381de7c532164b4a4408895d9606c0d24e2e9d2f9acb5dfe99b3c
-        unzip vault_1.13.2_linux_amd64.zip
-        mv vault /usr/bin/vault
+
+executors:
+  golang-exec:
+    docker:
+      - image: cimg/go:1.27.4
+
 jobs:
   test:
-    working_directory: /home/circleci/go/src/github.com/fairwindsops/rbac-lookup
     docker:
-      - image: cimg/go:1.20
-        environment:
-          GO111MODULE: "on"
+      - image: cimg/go:1.27.4
     steps:
       - checkout
-      - run: go mod download && go mod verify
-      - run: go test -v ./... -coverprofile=coverage.txt -covermode=atomic
+      - run:
+          name: Go Mod Download
+          command: go mod download && go mod verify
+      - run:
+          name: test
+          command: |
+            go test -v -coverprofile=coverage.txt -covermode=atomic ./...
+            go vet ./...
   snapshot:
-    working_directory: /go/src/github.com/fairwindsops/rbac-lookup
+    machine:
+      image: ubuntu-2204:current
     resource_class: large
-    docker:
-      - image: goreleaser/goreleaser:v1.18.2
     steps:
       - checkout
-      - setup_remote_docker
-      - run: goreleaser --snapshot --skip-sign
+      - *setup_qemu_binfmt
+      - run:
+          name: Run GoReleaser snapshot
+          command: |
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$(pwd):/workspace" -w /workspace \
+              -e CIRCLE_SHA1 \
+              -e CIRCLE_BRANCH \
+              -e CIRCLE_TAG \
+              goreleaser/goreleaser:v2.20.2 release --snapshot --skip=sign
       - store_artifacts:
           path: dist
           destination: snapshot
   release:
+    machine:
+      image: ubuntu-2204:current
     resource_class: large
-    working_directory: /go/src/github.com/fairwindsops/rbac-lookup
-    docker:
-      - image: goreleaser/goreleaser:v1.18.2
+    shell: /bin/bash
     steps:
       - checkout
-      - setup_remote_docker
-      - *install_vault_alpine
+      - *install_vault_machine
       - rok8s/get_vault_env:
           vault_path: repo/global/env
       - rok8s/get_vault_env:
           vault_path: repo/rbac-lookup/env
-      - run: go mod download && go mod verify
-      - run: goreleaser
+      - run:
+          name: docker login Google Artifact Registry
+          command: |
+            echo "$GCP_ARTIFACTREADWRITE_JSON_KEY" | base64 -d | docker login -u _json_key --password-stdin us-docker.pkg.dev
+      - *setup_qemu_binfmt
+      - run:
+          name: Run GoReleaser release
+          command: |
+            export GORELEASER_CURRENT_TAG="${CIRCLE_TAG}"
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$(pwd):/workspace" -w /workspace \
+              -v "${HOME}/.docker:/root/.docker" \
+              -e GORELEASER_CURRENT_TAG \
+              -e CIRCLE_TAG \
+              -e CIRCLE_SHA1 \
+              -e GO111MODULE=on \
+              -e GITHUB_TOKEN \
+              -e VAULT_ADDR \
+              -e VAULT_TOKEN \
+              goreleaser/goreleaser:v2.20.2 release
+  publish-docs:
+    docker:
+      - image: cimg/node:26.13.1
+    steps:
+      - checkout
+      - run:
+          name: Build Docs Site
+          command: |
+            set -e
+            cd ./docs
+            npm install
+            npm run check-links
+            npm run build
+      - run:
+          name: Install Tools
+          command: |
+            set -e
+            cd /tmp
+            curl -LO "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.40.2.zip"
+            echo "a9ac0d635e97fab65e234ae1519fa6bd2b02d72120bf965a8ff6eaf7611f1833  awscli-exe-linux-x86_64-2.40.2.zip" | sha256sum -c
+            unzip awscli-exe-linux-x86_64-2.40.2.zip
+            sudo ./aws/install --update
+            curl -LO https://releases.hashicorp.com/vault/2.2.2/vault_2.2.2_linux_amd64.zip
+            echo '5700edf139113609962fe371af7d2a53de8ecb720d545dc39b43de204515d3c4  vault_2.2.2_linux_amd64.zip' | sha256sum -c
+            unzip -o vault_2.2.2_linux_amd64.zip
+            sudo mv vault /usr/bin/vault
+            curl -LO https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64.tar.gz
+            echo "09a25baa0e136b8633949e03117fc82cb9e50d10910f988ef17a1305539ebce4  yq_linux_amd64.tar.gz" | sha256sum -c
+            tar -zxvf yq_linux_amd64.tar.gz
+            sudo mv yq_linux_amd64 /usr/bin/yq
+      - rok8s/get_vault_aws_credentials:
+          vault_path: fairwindsops/sts/rbac-lookup-docs
+      - rok8s/get_vault_env:
+          vault_path: repo/rbac-lookup/env
+      - run:
+          name: Publish Documentation Site
+          command: |
+            set -e
+            cd ./dist
+            aws s3 sync ./ "s3://rbac-lookup.docs.fairwinds.com" --delete
+
 workflows:
   version: 2
-  test:
+  test_and_build:
     jobs:
       - test:
           filters:
-            branches:
-              only: /.*/
             tags:
               ignore: /.*/
       - snapshot:
@@ -90,29 +168,39 @@ workflows:
             tags:
               ignore: /.*/
       - rok8s/kubernetes_e2e_tests:
-          name: "End-To-End Kubernetes 1.23"
-          kind_node_image: "kindest/node:v1.23.13@sha256:ef453bb7c79f0e3caba88d2067d4196f427794086a7d0df8df4f019d5e336b61"
+          name: "End-To-End Kubernetes 1.35"
+          kind_node_image: "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
           <<: *e2e_configuration
       - rok8s/kubernetes_e2e_tests:
-          name: "End-To-End Kubernetes 1.24"
-          kind_node_image: "kindest/node:v1.24.7@sha256:577c630ce8e509131eab1aea12c022190978dd2f745aac5eb1fe65c0807eb315"
+          name: "End-To-End Kubernetes 1.36"
+          kind_node_image: "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
           <<: *e2e_configuration
       - rok8s/kubernetes_e2e_tests:
-          name: "End-To-End Kubernetes 1.25"
-          kind_node_image: "kindest/node:v1.25.3@sha256:f52781bc0d7a19fb6c405c2af83abfeb311f130707a0e219175677e366cc45d1"
+          name: "End-To-End Kubernetes 1.37"
+          kind_node_image: "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
           <<: *e2e_configuration
   release:
     jobs:
+      - test:
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /v.*/
       - release:
+          requires:
+            - test
+          context: org-global
           filters:
             branches:
               ignore: /.*/
             tags:
-              only: /.*/
-      - oss-docs/publish-docs:
-          repository: rbac-lookup
+              only: /v.*/
+      - publish-docs:
+          requires:
+            - release
           filters:
             branches:
               ignore: /.*/
             tags:
-              only: /^.*/
+              only: /v.*/
