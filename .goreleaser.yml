@@ -1,55 +1,73 @@
-env:
-- CGO_ENABLED=0
+## DO NOT EDIT - Managed by Terraform
+# yaml-language-server: $$schema=https://goreleaser.com/static/schema.json
+
+version: 2
+project_name: rbac-lookup
+brews:
+  - name: rbac-lookup
+    repository:
+      owner: FairwindsOps
+      name: homebrew-tap
+    directory: Formula
+    description: Reverse Lookup for Kubernetes RBAC
+    homepage: https://github.com/FairwindsOps/rbac-lookup
+    license: apache-2.0
+    url_template: "https://github.com/FairwindsOps/rbac-lookup/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
+    test: |
+      system "#{bin}/rbac-lookup version"
 builds:
-- goos:
-  - linux
-  - darwin
-  - windows
-  goarch:
-  - amd64
-  - arm
-  - arm64
-  goarm:
-  - 6
-  - 7
-archives:
-- replacements:
-    darwin: Darwin
-    linux: Linux
-    windows: Windows
-    386: i386
-    amd64: x86_64
+  - id: rbac-lookup
+    main: main.go
+    binary: rbac-lookup
+    ldflags:
+      - -X main.version={{.Version}} -X main.commit={{.Commit}} -s -w
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm
+      - arm64
+    goarm:
+      - 6
+      - 7
+    ignore:
+      - goos: windows
+        goarch: arm
+release:
+  disable: '{{ eq (envOrDefault "GORELEASER_SKIP_RELEASE" "false") "true" }}'
+  prerelease: auto
+  github:
+    owner: FairwindsOps
+    name: rbac-lookup
+  footer: |
+    You can verify the signatures of both the checksums.txt file and the published docker images using [cosign](https://github.com/sigstore/cosign).
+
+    ```bash
+    cosign verify-blob checksums.txt --bundle=checksums.txt.sigstore.json --key https://artifacts.fairwinds.com/cosign-p256.pub
+    ```
+
+    ```bash
+    cosign verify us-docker.pkg.dev/fairwinds-ops/oss/rbac-lookup:{{ .Tag }} --key https://artifacts.fairwinds.com/cosign-p256.pub
+    ```
 checksum:
-  name_template: 'checksums.txt'
-snapshot:
-  name_template: "{{ .Tag }}-next"
+  name_template: "checksums.txt"
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - "sign-blob"
+      - "--key=hashivault://cosign-p256"
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: all
 changelog:
   sort: asc
   filters:
     exclude:
-    - '^docs:'
-    - '^test:'
-release:
-  prerelease: auto
-  footer: |
-    You can verify the signature of the checksums.txt file using [cosign](https://github.com/sigstore/cosign).
-
-    ```
-    cosign verify-blob checksums.txt --signature=checksums.txt.sig  --key https://artifacts.fairwinds.com/cosign.pub
-    ```
-signs:
-- cmd: cosign
-  args: ["sign-blob", "--key=hashivault://cosign", "-output-signature=${signature}", "${artifact}"]
-  artifacts: checksum
-brews:
-- name: rbac-lookup
-  tap:
-    # The version control system is determined by the token in use
-    owner: FairwindsOps
-    name: homebrew-tap
-  folder: Formula
-  description: Reverse Lookup for Kubernetes RBAC
-  homepage: https://github.com/FairWindsOps/rbac-lookup
-  license: apache-2.0
-  test: |
-    system "#{bin}/rbac-lookup version"
+      - '^docs:'
+      - '^test:'
