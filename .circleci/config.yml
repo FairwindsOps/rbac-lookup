@@ -41,12 +41,12 @@ references:
 executors:
   golang-exec:
     docker:
-      - image: cimg/go:1.27.4
+      - image: cimg/go:1.27.5
 
 jobs:
   test:
     docker:
-      - image: cimg/go:1.27.4
+      - image: cimg/go:1.27.5
     steps:
       - checkout
       - run:
@@ -59,7 +59,7 @@ jobs:
             go vet ./...
   snapshot:
     machine:
-      image: ubuntu-2204:current
+      image: ubuntu-2404:current
     resource_class: large
     steps:
       - checkout
@@ -73,13 +73,13 @@ jobs:
               -e CIRCLE_SHA1 \
               -e CIRCLE_BRANCH \
               -e CIRCLE_TAG \
-              goreleaser/goreleaser:v2.20.2 release --snapshot --skip=sign
+              goreleaser/goreleaser:v2.20.6 release --snapshot --skip=sign
       - store_artifacts:
           path: dist
           destination: snapshot
   release:
     machine:
-      image: ubuntu-2204:current
+      image: ubuntu-2404:current
     resource_class: large
     shell: /bin/bash
     steps:
@@ -109,7 +109,7 @@ jobs:
               -e GITHUB_TOKEN \
               -e VAULT_ADDR \
               -e VAULT_TOKEN \
-              goreleaser/goreleaser:v2.20.2 release
+              goreleaser/goreleaser:v2.20.6 release
   publish-docs:
     docker:
       - image: cimg/node:26.13.1
